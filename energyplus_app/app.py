@@ -24,6 +24,10 @@ from utils.visualization import (
     plot_heat_balance,
     plot_temperature_heatmap,
     plot_daily_stats,
+    plot_room_3d,
+    plot_floor_plan,
+    plot_u_value_comparison,
+    plot_window_area_breakdown,
 )
 
 # ───────────────────────────────────────────────
@@ -165,7 +169,6 @@ st.caption("地点と室モデルを設定して室温を可視化します。�
 tab_result, tab_model, tab_idf = st.tabs(["📊 シミュレーション結果", "🏗️ 室モデル確認", "📄 EnergyPlus IDF"])
 
 with tab_model:
-    st.header("室モデル概要")
     room_preview = RoomModel(
         length=length, width=width, height=height,
         u_wall=u_wall, u_roof=u_roof, u_floor=u_floor, u_window=u_window,
@@ -176,38 +179,72 @@ with tab_model:
         hvac_mode=hvac_mode_key, cooling_setpoint=cooling_sp,
         heating_setpoint=heating_sp, hvac_capacity=hvac_cap,
     )
-
-    col1, col2, col3, col4 = st.columns(4)
-    col1.metric("床面積", f"{room_preview.floor_area:.1f} m²")
-    col2.metric("体積", f"{room_preview.volume:.1f} m³")
-    col3.metric("南窓面積", f"{room_preview.floor_area * win_s:.1f} m²")
-    col4.metric("熱容量", f"{room_preview.total_heat_capacity / 1000:.0f} kJ/K")
-
-    col1, col2, col3, col4 = st.columns(4)
-    col1.metric("壁 U 値", f"{u_wall} W/m²K")
-    col2.metric("屋根 U 値", f"{u_roof} W/m²K")
-    col3.metric("床 U 値", f"{u_floor} W/m²K")
-    col4.metric("窓 U 値", f"{u_window} W/m²K")
-
-    # 断面概念図（テキスト）
-    st.markdown("---")
-    st.subheader("室モデル断面イメージ")
     areas = room_preview.wall_areas()
+
+    # ① KPI カード
+    st.markdown("#### 基本諸元")
+    c1,c2,c3,c4,c5,c6 = st.columns(6)
+    c1.metric("床面積",  f"{room_preview.floor_area:.1f} m²")
+    c2.metric("室体積",  f"{room_preview.volume:.1f} m³")
+    c3.metric("熱容量",  f"{room_preview.total_heat_capacity/1000:.0f} kJ/K")
+    total_win = sum(areas[k] for k in ["south_win","north_win","east_win","west_win"])
+    total_env = sum(areas.values())
+    c4.metric("総窓面積", f"{total_win:.1f} m²")
+    c5.metric("窓面積率", f"{total_win/total_env*100:.1f} %")
+    c6.metric("換気回数", f"{infil_ach} 回/h")
+
+    st.markdown("---")
+
+    # ② 3D ビュー + 平面図
+    st.markdown("#### モデリング図")
+    col_3d, col_plan = st.columns([3, 2])
+    with col_3d:
+        st.plotly_chart(plot_room_3d(room_preview), use_container_width=True)
+    with col_plan:
+        st.plotly_chart(plot_floor_plan(room_preview), use_container_width=True)
+
+    st.markdown("---")
+
+    # ③ U 値比較 + 面積内訳
+    st.markdown("#### 設計条件")
+    col_u, col_pie = st.columns(2)
+    with col_u:
+        st.plotly_chart(plot_u_value_comparison(room_preview), use_container_width=True)
+    with col_pie:
+        st.plotly_chart(plot_window_area_breakdown(room_preview), use_container_width=True)
+
+    st.markdown("---")
+
+    # ④ 設計条件一覧テーブル
+    st.markdown("#### 部位別設計条件一覧")
+    keys = ["south_wall","north_wall","east_wall","west_wall","roof","floor",
+            "south_win","north_win","east_win","west_win"]
+    u_map = {k: (u_wall if "wall" in k else u_roof if k=="roof" else u_floor if k=="floor" else u_window) for k in keys}
     df_areas = pd.DataFrame({
-        "部位": ["南壁", "北壁", "東壁", "西壁", "屋根", "床", "南窓", "北窓", "東窓", "西窓"],
-        "面積 (m²)": [
-            f"{areas['south_wall']:.2f}", f"{areas['north_wall']:.2f}",
-            f"{areas['east_wall']:.2f}", f"{areas['west_wall']:.2f}",
-            f"{areas['roof']:.2f}", f"{areas['floor']:.2f}",
-            f"{areas['south_win']:.2f}", f"{areas['north_win']:.2f}",
-            f"{areas['east_win']:.2f}", f"{areas['west_win']:.2f}",
-        ],
-        "U 値 (W/m²K)": [
-            u_wall, u_wall, u_wall, u_wall, u_roof, u_floor,
-            u_window, u_window, u_window, u_window,
-        ],
+        "部位":           ["南壁","北壁","東壁","西壁","屋根","床","南窓","北窓","東窓","西窓"],
+        "面積 (m²)":      [f"{areas[k]:.2f}" for k in keys],
+        "U 値 (W/m²K)":  [u_map[k] for k in keys],
+        "熱損失 UA (W/K)":[round(areas[k]*u_map[k],2) for k in keys],
     })
     st.dataframe(df_areas, use_container_width=True, hide_index=True)
+    total_ua = sum(areas[k]*u_map[k] for k in keys)
+    st.caption(f"総熱損失係数 ΣUA = **{total_ua:.1f} W/K**　／　床面積あたり = **{total_ua/room_preview.floor_area:.2f} W/m²K**")
+
+    st.markdown("---")
+
+    # ⑤ 内部条件・空調
+    st.markdown("#### 内部条件・空調設定")
+    c1,c2,c3,c4 = st.columns(4)
+    c1.metric("在室人数",   f"{occupants} 人")
+    c2.metric("人体発熱",   f"{occupants*80} W")
+    c3.metric("機器・照明", f"{equipment} W")
+    c4.metric("総内部発熱", f"{occupants*80+equipment} W")
+    c1,c2,c3,c4 = st.columns(4)
+    hvac_lbl = {"none":"自然室温","cooling":"冷房","heating":"暖房","auto":"冷暖自動"}
+    c1.metric("空調モード",   hvac_lbl.get(hvac_mode_key,"-"))
+    c2.metric("冷房設定温度", f"{cooling_sp} °C" if hvac_mode_key!="none" else "—")
+    c3.metric("暖房設定温度", f"{heating_sp} °C" if hvac_mode_key!="none" else "—")
+    c4.metric("空調能力",     f"{hvac_cap} W"    if hvac_mode_key!="none" else "—")
 
 with tab_idf:
     st.header("EnergyPlus IDF ファイル (プレビュー)")
